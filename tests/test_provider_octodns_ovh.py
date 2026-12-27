@@ -525,6 +525,73 @@ class TestOvhProvider(TestCase):
             self.assertTrue(exists)
 
     @patch('ovh.Client')
+    def test_txt_and_dkim_records(self, client_mock):
+        """OVH stores a TXT record as fieldType TXT and/or DKIM"""
+        provider = OvhProvider(
+            'test',
+            'endpoint',
+            'application_key',
+            'application_secret',
+            'consumer_key',
+        )
+        # valid DKIM content, but stored as a plain TXT record
+        txt = {
+            'fieldType': 'TXT',
+            'ttl': 600,
+            'target': 'v=DKIM1; %s' % self.valid_dkim_key,
+            'subDomain': 'dkim',
+            'id': 1,
+        }
+        dkim = {
+            'fieldType': 'DKIM',
+            'ttl': 600,
+            'target': self.valid_dkim_key,
+            'subDomain': 'dkim',
+            'id': 2,
+        }
+        zone = Zone('unit.tests.', [])
+        with patch.object(provider._client, 'get') as get_mock:
+            get_mock.side_effect = [[1, 2], txt, dkim]
+            provider.populate(zone)
+        self.assertEqual(1, len(zone.records))
+        record = next(iter(zone.records))
+        self.assertEqual(
+            ['v=DKIM1\\; %s' % self.valid_dkim_key, self.valid_dkim_key],
+            sorted(record.values, key=len, reverse=True),
+        )
+
+        # an update or delete removes the records of both field types
+        desired = Zone('unit.tests.', [])
+        with (
+            patch.object(provider._client, 'get') as get_mock,
+            patch.object(provider._client, 'post'),
+            patch.object(provider._client, 'delete') as delete_mock,
+        ):
+            get_mock.side_effect = [[1, 2], txt, dkim, [1], [2]]
+            plan = provider.plan(desired)
+            provider.apply(plan)
+        get_mock.assert_has_calls(
+            [
+                call(
+                    '/domain/zone/unit.tests/record',
+                    fieldType='TXT',
+                    subDomain='dkim',
+                ),
+                call(
+                    '/domain/zone/unit.tests/record',
+                    fieldType='DKIM',
+                    subDomain='dkim',
+                ),
+            ]
+        )
+        delete_mock.assert_has_calls(
+            [
+                call('/domain/zone/unit.tests/record/1'),
+                call('/domain/zone/unit.tests/record/2'),
+            ]
+        )
+
+    @patch('ovh.Client')
     def test_is_valid_dkim(self, client_mock):
         """Test _is_valid_dkim"""
         provider = OvhProvider(
@@ -603,7 +670,7 @@ class TestOvhProvider(TestCase):
                 patch.object(provider._client, 'post') as post_mock,
                 patch.object(provider._client, 'delete') as delete_mock,
             ):
-                get_mock.side_effect = [[100], [101], [102], [103]]
+                get_mock.side_effect = [[100], [101], [102], [], [], [103]]
                 provider.apply(plan)
                 wanted_calls = [
                     call(

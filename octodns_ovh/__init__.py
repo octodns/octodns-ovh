@@ -91,7 +91,11 @@ class OvhProvider(BaseProvider):
 
         values = defaultdict(lambda: defaultdict(list))
         for record in records:
-            values[record['subDomain']][record['fieldType']].append(record)
+            field_type = record['fieldType']
+            # DKIM and TXT records at a name are one TXT record to octoDNS
+            if field_type == 'DKIM':
+                field_type = 'TXT'
+            values[record['subDomain']][field_type].append(record)
 
         before = len(zone.records)
         for name, types in values.items():
@@ -144,11 +148,12 @@ class OvhProvider(BaseProvider):
 
     def _apply_delete(self, zone_name, change):
         existing = change.existing
-        record_type = existing._type
-        if record_type == "TXT":
-            if self._is_valid_dkim(existing.values[0]):
-                record_type = 'DKIM'
-        self.delete_records(zone_name, record_type, existing.name)
+        record_types = [existing._type]
+        if existing._type == 'TXT':
+            # the values may be stored as TXT records, DKIM records or both
+            record_types.append('DKIM')
+        for record_type in record_types:
+            self.delete_records(zone_name, record_type, existing.name)
 
     @staticmethod
     def _data_for_multiple(_type, records):
@@ -234,16 +239,6 @@ class OvhProvider(BaseProvider):
         return {'type': _type, 'ttl': records[0]['ttl'], 'values': values}
 
     _data_for_HTTPS = _data_for_SVCB
-
-    @staticmethod
-    def _data_for_DKIM(_type, records):
-        return {
-            'ttl': records[0]['ttl'],
-            'type': "TXT",
-            'values': [
-                record['target'].replace(';', '\\;') for record in records
-            ],
-        }
 
     _data_for_A = _data_for_multiple
     _data_for_AAAA = _data_for_multiple
